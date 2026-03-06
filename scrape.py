@@ -388,7 +388,7 @@ def get_personal_track_workouts(
             center_panel = WebDriverWait(driver, 10).until(
                 EC.presence_of_element_located((By.CLASS_NAME, 'plan-center-panel'))
             )
-            events = center_panel.find_elements(By.CSS_SELECTOR, "[data-controller='plan--popup-menu']")
+            events = center_panel.find_elements(By.CLASS_NAME, 'track-event-event-results')
             workouts = _events_to_workouts(events)
 
             # If there are truly no events, treat it as an empty day; but allow a couple
