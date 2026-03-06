@@ -6,6 +6,65 @@ import random, time
 
 from storage import safe_load_json_dict, compute_refetch_dates
 
+def main(
+    *,
+    year_start: int = 2022,
+    year_end: int = 2026,
+    target_root_path=None,
+) -> int:
+    from pathlib import Path
+    from helpers import list_days_for_month
+    import json
+
+    from dotenv import load_dotenv
+    load_dotenv()
+
+    if target_root_path is None:
+        target_root_path = Path.home() / 'data' / 'btwb' / 'workouts'
+    else:
+        target_root_path = Path(target_root_path)
+
+    Path.mkdir(target_root_path, parents=True, exist_ok=True)
+
+    for year in range(year_start, year_end + 1):
+        for month in range(1, 13):
+            month_dates = list_days_for_month(year, month)
+            today = date.today()
+            dates_to_pull = [d for d in month_dates if d <= today]
+
+            if len(dates_to_pull) == 0:
+                print(f'no dates to pull for {year}-{month:02d}, skipping')
+                continue
+
+            filename = target_root_path / f'{year}-{month:02d}.json'
+
+            if filename.exists():
+                print(f'{year}-{month:02d} exists, checking for errors to refetch')
+                existing = safe_load_json_dict(filename)
+                refetch_dates = compute_refetch_dates(
+                    existing=existing,
+                    dates_to_pull=dates_to_pull,
+                    refetch_any_error_rows=True,
+                )
+
+                if not refetch_dates:
+                    print(f"no errors/missing dates for {year}-{month:02d}, skipping")
+                    continue
+
+                print(f"refetching {len(refetch_dates)} days for {year}-{month:02d}")
+                refreshed = fetch_workouts_for_dates(refetch_dates)
+                merged = {**existing, **refreshed}
+
+                with open(filename, "w") as f:
+                    json.dump(merged, f, indent=4)
+            else:
+                print(f'{year}-{month:02d} does not exist, creating')
+                workouts_all_dates = fetch_workouts_for_dates(dates_to_pull)
+                with open(filename, "w") as f:
+                    json.dump(workouts_all_dates, f, indent=4)
+
+    return 0
+
 def _launch_driver_and_login_with_retries(
     *,
     max_attempts: int = 4,
@@ -127,51 +186,4 @@ def fetch_workouts_for_dates(
     return all_workouts
 
 if __name__ == '__main__':
-    from pathlib import Path
-    from helpers import list_days_for_month
-    import json
-
-    from dotenv import load_dotenv
-    load_dotenv()
-
-    year_start = 2022
-    year_end = 2026
-    target_root_path = Path.home() / 'data' / 'btwb' / 'workouts'
-    Path.mkdir(target_root_path, parents=True, exist_ok=True)
-    
-    for year in range(year_start, year_end + 1):
-        for month in range(1, 13):
-            month_dates = list_days_for_month(year, month)
-            today = date.today()
-            dates_to_pull = [d for d in month_dates if d <= today]
-
-            if len(dates_to_pull) == 0:
-                print(f'no dates to pull for {year}-{month:02d}, skipping')
-                continue
-
-            filename = target_root_path / f'{year}-{month:02d}.json'
-
-            if filename.exists():
-                print(f'{year}-{month:02d} exists, checking for errors to refetch')
-                existing = safe_load_json_dict(filename)
-                refetch_dates = compute_refetch_dates(
-                    existing=existing,
-                    dates_to_pull=dates_to_pull,
-                    refetch_any_error_rows=True,
-                )
-
-                if not refetch_dates:
-                    print(f"no errors/missing dates for {year}-{month:02d}, skipping")
-                    continue
-
-                print(f"refetching {len(refetch_dates)} days for {year}-{month:02d}")
-                refreshed = fetch_workouts_for_dates(refetch_dates)
-                merged = {**existing, **refreshed}
-
-                with open(filename, "w") as f:
-                    json.dump(merged, f, indent=4)
-            else:
-                print(f'{year}-{month:02d} does not exist, creating')
-                workouts_all_dates = fetch_workouts_for_dates(dates_to_pull)
-                with open(filename, "w") as f:
-                    json.dump(workouts_all_dates, f, indent=4)
+    raise SystemExit(main())
