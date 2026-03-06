@@ -38,6 +38,15 @@ def _needs_refetch(v) -> bool:
         return True
     return not _has_traceback(err)
 
+def _is_any_error_row(v) -> bool:
+    """
+    True for any stored error row, including ones with tracebacks.
+
+    This is used by the "repair existing file" logic so that if you improve the
+    scraper over time, rerunning `fetch.py` will attempt to fix prior errors.
+    """
+    return isinstance(v, dict) and ("error" in v)
+
 def _parse_date_key(s: str) -> date:
     return datetime.strptime(s, "%Y-%m-%d").date()
 
@@ -81,6 +90,8 @@ def fetch_workouts_for_dates(
     *,
     inter_day_sleep_s: tuple[float, float] = (0.2, 0.8),
     error_page_source_chars: int = 2000,
+    max_attempts_per_day: int = 3,
+    restart_driver_on_persistent_failure: bool = True,
 ):
     all_workouts = {}
     driver = None
@@ -92,13 +103,46 @@ def fetch_workouts_for_dates(
             unit='days', 
             leave=True
         ):
-            try:
-                workouts = get_workouts_for_day(driver, d)
-            except Exception as e:
+            last_exc: Exception | None = None
+            workouts = None
+
+            for attempt in range(1, max_attempts_per_day + 1):
+                try:
+                    workouts = get_workouts_for_day(driver, d)
+                    last_exc = None
+                    break
+                except Exception as e:
+                    last_exc = e
+                    # Try a lightweight refresh before retrying the same day.
+                    try:
+                        driver.refresh()
+                    except Exception:
+                        pass
+
+                    sleep_s = min(30.0, 1.0 * (2 ** (attempt - 1)))
+                    sleep_s += random.uniform(0.0, 0.6)
+                    time.sleep(sleep_s)
+
+            # If the day still failed, optionally restart the driver and try once more.
+            if (workouts is None) and restart_driver_on_persistent_failure:
+                try:
+                    if driver:
+                        driver.quit()
+                except Exception:
+                    pass
+                driver = _launch_driver_and_login_with_retries()
+                try:
+                    workouts = get_workouts_for_day(driver, d)
+                    last_exc = None
+                except Exception as e:
+                    last_exc = e
+
+            if last_exc is not None:
                 context = {
                     "date": d.strftime("%Y-%m-%d"),
                     "stage": "get_workouts_for_day",
                     "url": getattr(driver, "current_url", None),
+                    "attempts": max_attempts_per_day,
                 }
                 # Extra context for debugging (kept small to avoid bloating JSON output).
                 try:
@@ -111,10 +155,10 @@ def fetch_workouts_for_dates(
                 except Exception:
                     pass
 
-                rec = exc_to_record(e, 
+                rec = exc_to_record(last_exc, 
                     context=context
                     )
-                workouts = {'error': rec}
+                workouts = {"error": rec}
             all_workouts[d.strftime('%Y-%m-%d')] = workouts
 
             # Light rate-limit + jitter to reduce transient timeouts / throttling.
@@ -163,7 +207,9 @@ if __name__ == '__main__':
                 existing = existing if isinstance(existing, dict) else {}
 
                 month_date_keys = [d.strftime("%Y-%m-%d") for d in dates_to_pull]
-                error_date_keys = [k for k, v in existing.items() if _needs_refetch(v)]
+                # Refetch any existing error rows (even if they already have a traceback),
+                # plus the legacy/partial error shapes.
+                error_date_keys = [k for k, v in existing.items() if (_is_any_error_row(v) or _needs_refetch(v))]
                 missing_date_keys = [k for k in month_date_keys if k not in existing]
 
                 refetch_date_keys = sorted(set(error_date_keys + missing_date_keys))
