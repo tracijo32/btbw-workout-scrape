@@ -1,54 +1,10 @@
 from scrape import launch_driver, login_to_btwb, get_workouts_for_day
 from helpers import exc_to_record
-from datetime import date, datetime
+from datetime import date
 from tqdm import tqdm
 import random, time
 
-def _has_traceback(err) -> bool:
-    if not isinstance(err, dict):
-        return False
-    tb = err.get("traceback")
-    if not isinstance(tb, str):
-        return False
-    tb = tb.strip()
-    if not tb:
-        return False
-    # `traceback.format_exc()` can produce this if called outside an active exception.
-    if tb == "NoneType: None":
-        return False
-    return True
-
-def _needs_refetch(v) -> bool:
-    """
-    Return True for entries we should retry.
-
-    We consider these retry-worthy:
-    - `{"error": None}` (your current "no traceback" rows)
-    - `{"error": {...}}` where traceback is missing/empty
-    - `{"error": <non-dict>}` (corrupt/legacy shape)
-    """
-    if not isinstance(v, dict):
-        return False
-    if "error" not in v:
-        return False
-    err = v.get("error")
-    if err is None:
-        return True
-    if not isinstance(err, dict):
-        return True
-    return not _has_traceback(err)
-
-def _is_any_error_row(v) -> bool:
-    """
-    True for any stored error row, including ones with tracebacks.
-
-    This is used by the "repair existing file" logic so that if you improve the
-    scraper over time, rerunning `fetch.py` will attempt to fix prior errors.
-    """
-    return isinstance(v, dict) and ("error" in v)
-
-def _parse_date_key(s: str) -> date:
-    return datetime.strptime(s, "%Y-%m-%d").date()
+from storage import safe_load_json_dict, compute_refetch_dates
 
 def _launch_driver_and_login_with_retries(
     *,
@@ -197,27 +153,17 @@ if __name__ == '__main__':
 
             if filename.exists():
                 print(f'{year}-{month:02d} exists, checking for errors to refetch')
-                try:
-                    with open(filename, "r") as f:
-                        existing = json.load(f)
-                except Exception as e:
-                    print(f"failed to read {filename} ({type(e).__name__}: {e}); refetching full month")
-                    existing = {}
+                existing = safe_load_json_dict(filename)
+                refetch_dates = compute_refetch_dates(
+                    existing=existing,
+                    dates_to_pull=dates_to_pull,
+                    refetch_any_error_rows=True,
+                )
 
-                existing = existing if isinstance(existing, dict) else {}
-
-                month_date_keys = [d.strftime("%Y-%m-%d") for d in dates_to_pull]
-                # Refetch any existing error rows (even if they already have a traceback),
-                # plus the legacy/partial error shapes.
-                error_date_keys = [k for k, v in existing.items() if (_is_any_error_row(v) or _needs_refetch(v))]
-                missing_date_keys = [k for k in month_date_keys if k not in existing]
-
-                refetch_date_keys = sorted(set(error_date_keys + missing_date_keys))
-                if not refetch_date_keys:
+                if not refetch_dates:
                     print(f"no errors/missing dates for {year}-{month:02d}, skipping")
                     continue
 
-                refetch_dates = [_parse_date_key(k) for k in refetch_date_keys]
                 print(f"refetching {len(refetch_dates)} days for {year}-{month:02d}")
                 refreshed = fetch_workouts_for_dates(refetch_dates)
                 merged = {**existing, **refreshed}
