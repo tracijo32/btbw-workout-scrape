@@ -8,6 +8,11 @@ def _parse_args() -> argparse.Namespace:
         description="Run the fetch.py main workflow (BTWB workout scrape)."
     )
     p.add_argument(
+        "--smoke-test",
+        action="store_true",
+        help="Exit after verifying secrets/output access (no selenium).",
+    )
+    p.add_argument(
         "--start-date",
         default=None,
         help="Start date inclusive. Formats: YYYY-MM-DD or MM/DD/YYYY (default: 10/01/2021).",
@@ -41,6 +46,7 @@ def _parse_args() -> argparse.Namespace:
 def main() -> int:
     args = _parse_args()
     return fetch.main(
+        smoke_test=args.smoke_test,
         start_date=args.start_date,
         end_date=args.end_date,
         lookback_days=args.lookback_days,

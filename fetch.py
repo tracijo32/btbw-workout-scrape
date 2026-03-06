@@ -13,6 +13,95 @@ from storage import (
 from typing import Any
 from dataclasses import dataclass
 
+def _http_login_diagnose(*, timeout_s: float = 30.0) -> None:
+    """
+    Minimal HTTP-only login attempt for diagnosing Cloud Run behavior.
+
+    Controlled by env var BTWB_HTTP_DIAG=1; prints only status/URLs (no secrets).
+    """
+    import os
+    import re
+    import html as _html
+    import urllib.request
+    import urllib.parse
+    from http.cookiejar import CookieJar
+
+    login = os.environ.get("BTWB_LOGIN") or ""
+    password = os.environ.get("BTWB_PASSWORD") or ""
+    if not login or not password:
+        print("http diag: missing BTWB_LOGIN/BTWB_PASSWORD; skipping")
+        return
+
+    cj = CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+    signin_url = "https://www.btwb.com/signin"
+    headers = {"User-Agent": "Mozilla/5.0"}
+
+    req = urllib.request.Request(signin_url, headers=headers, method="GET")
+    with opener.open(req, timeout=timeout_s) as resp:
+        code = getattr(resp, "status", None) or resp.getcode()
+        body = resp.read().decode("utf-8", "replace")
+    print(f"http diag: GET /signin status={code} url={signin_url}")
+
+    m = re.search(r'name=\"authenticity_token\" value=\"([^\"]+)\"', body)
+    token = _html.unescape(m.group(1)) if m else None
+    if not token:
+        print("http diag: could not find authenticity_token in /signin HTML")
+        return
+
+    form_action = None
+    try:
+        fm = re.search(r"<form[^>]*action=\"([^\"]+)\"", body, flags=re.IGNORECASE)
+        if fm:
+            form_action = _html.unescape(fm.group(1))
+    except Exception:
+        form_action = None
+
+    post_url = urllib.parse.urljoin(signin_url, form_action or signin_url)
+    print(f"http diag: form_action={form_action!r} post_url={post_url!r}")
+
+    data = urllib.parse.urlencode(
+        {
+            "authenticity_token": token,
+            "login": login,
+            "password": password,
+            "remember_me": "1",
+            "commit": "Sign In",
+        }
+    ).encode("utf-8")
+
+    post_req = urllib.request.Request(
+        post_url,
+        data=data,
+        headers={**headers, "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with opener.open(post_req, timeout=timeout_s) as resp2:
+            code2 = getattr(resp2, "status", None) or resp2.getcode()
+            final_url = resp2.geturl()
+            body2 = resp2.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:  # type: ignore[attr-defined]
+        code2 = getattr(e, "code", None)
+        final_url = getattr(e, "url", None)
+        try:
+            body2 = e.read().decode("utf-8", "replace")
+        except Exception:
+            body2 = ""
+        print(f"http diag: POST failed HTTPError code={code2} url={final_url}")
+    except Exception as e:
+        print(f"http diag: POST failed {type(e).__name__}: {e}")
+        return
+
+    stayed_on_signin = "/signin" in (final_url or "")
+    print(
+        "http diag: POST result "
+        f"status={code2} final_url={final_url} stayed_on_signin={stayed_on_signin} "
+        f"body_has_signin={'Sign In' in body2}"
+    )
+
+
 def _coerce_date(d, *, default: date) -> date:
     if d is None:
         return default
@@ -111,6 +200,7 @@ def _fetch_workouts_for_single_date(
 
 def main(
     *,
+    smoke_test: bool = False,
     start_date=None,
     end_date=None,
     lookback_days: int | None = None,
@@ -121,6 +211,10 @@ def main(
 
     from dotenv import load_dotenv
     load_dotenv()
+
+    import os
+    if os.environ.get("BTWB_HTTP_DIAG") == "1":
+        _http_login_diagnose(timeout_s=30.0)
 
     today = date.today()
 
@@ -140,6 +234,22 @@ def main(
         raise ValueError(f"start_date {start} is after end_date {end}")
 
     out = make_outdir(outdir)
+
+    if smoke_test:
+        import os
+        login = os.environ.get("BTWB_LOGIN") or ""
+        password = os.environ.get("BTWB_PASSWORD") or ""
+        if not login or not password:
+            raise ValueError("Missing BTWB_LOGIN/BTWB_PASSWORD (expected from env/secrets).")
+
+        write_json_dict_to_outdir(
+            out,
+            "_meta/smoke_test.json",
+            {"ok": True, "ts_utc": datetime.utcnow().isoformat() + "Z"},
+            indent=2,
+        )
+        print("smoke test ok (wrote _meta/smoke_test.json)")
+        return 0
 
     # Phase 1: Plan which dates still need to be fetched by scanning existing monthly files.
     month_plans: list[_MonthPlan] = []
@@ -256,7 +366,8 @@ def _launch_driver_and_login_with_retries(
             print("launching driver")
             driver = launch_driver()
             print("logging in")
-            login_to_btwb(driver, timeout_s=30)
+            # Cloud/container runs can be slower to render the login flow.
+            login_to_btwb(driver, timeout_s=90)
             return driver
         except Exception as e:
             last_exc = e

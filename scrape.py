@@ -7,6 +7,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
+from selenium.webdriver.common.keys import Keys
 
 import os, shutil, time, random
 from urllib.parse import urlparse
@@ -16,6 +17,40 @@ from datetime import date, datetime
 from helpers import url_path_join
 
 BASE_URL = 'https://www.btwb.com'
+
+def _page_diag(driver: WebDriver, *, page_source_chars: int = 8000) -> dict:
+    diag = {}
+    try:
+        diag["url"] = getattr(driver, "current_url", None)
+    except Exception:
+        diag["url"] = None
+    try:
+        diag["title"] = getattr(driver, "title", None)
+    except Exception:
+        diag["title"] = None
+    try:
+        src = driver.page_source or ""
+        diag["page_source_snippet"] = src[:page_source_chars]
+    except Exception:
+        diag["page_source_snippet"] = None
+    try:
+        body_text = driver.find_element(By.TAG_NAME, "body").text or ""
+        diag["body_text_snippet"] = body_text.strip()[:2000]
+    except Exception:
+        diag["body_text_snippet"] = None
+    try:
+        cookies = driver.get_cookies() or []
+        diag["cookie_names"] = sorted({c.get("name") for c in cookies if c.get("name")})[:50]
+        diag["cookie_count"] = len(cookies)
+    except Exception:
+        diag["cookie_names"] = None
+        diag["cookie_count"] = None
+    try:
+        src_l = (driver.page_source or "").lower()
+        diag["has_captcha_words"] = any(w in src_l for w in ("recaptcha", "hcaptcha", "turnstile", "cf-turnstile", "cloudflare"))
+    except Exception:
+        diag["has_captcha_words"] = None
+    return diag
 
 def _extract_workout_id_from_href(href: str | None) -> int | None:
     """
@@ -113,6 +148,15 @@ def launch_driver(headless: bool = True, width: int = 1800, height: int = 800) -
     options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--disable-gpu")
+    options.add_argument("--disable-setuid-sandbox")
+    options.add_argument("--single-process")
+    options.add_argument("--disable-blink-features=AutomationControlled")
+
+    try:
+        options.add_experimental_option("excludeSwitches", ["enable-automation"])
+        options.add_experimental_option("useAutomationExtension", False)
+    except Exception:
+        pass
 
     chrome_bin = os.environ.get("CHROME_BIN") or shutil.which("chromium") or shutil.which("google-chrome") or shutil.which("chromium-browser")
     if chrome_bin:
@@ -142,38 +186,175 @@ def login_to_btwb(
     ## navigate to login page
     driver.get(url_path_join(BASE_URL, 'signin'))
 
-    ## wait for input elements to load
-    form = WebDriverWait(driver, timeout_s).until(
-        EC.visibility_of_element_located((By.TAG_NAME, 'form'))
+    # Wait for document readiness (helps on slower containerized runs).
+    WebDriverWait(driver, timeout_s).until(
+        lambda d: (d.execute_script("return document.readyState") in ("interactive", "complete"))
     )
-    input_elements = form.find_elements(By.TAG_NAME, 'input')
 
-    ## enter user login information into the bar
-    login_inputs = [ie for ie in input_elements if (ie.get_attribute('name') or '').find('login') != -1]
-    assert len(login_inputs) == 1, 'cannot find login input bar'
-    login_inputs[0].send_keys(login)
+    try:
+        form = WebDriverWait(driver, timeout_s).until(
+            EC.presence_of_element_located((By.TAG_NAME, "form"))
+        )
+        input_elements = form.find_elements(By.TAG_NAME, "input")
+    except Exception as e:
+        diag = _page_diag(driver)
+        raise RuntimeError(f"Failed to locate login form within {timeout_s}s. diag={diag}") from e
+
+    def _get_cookie_value(name: str) -> str | None:
+        try:
+            for c in driver.get_cookies() or []:
+                if c.get("name") == name:
+                    return c.get("value")
+        except Exception:
+            return None
+        return None
+
+    session_cookie_before = _get_cookie_value("_btwb_session_id")
+
+    # Basic shape diagnostics (names/types only; never log values).
+    try:
+        diag_inputs = [
+            {
+                "name": (ie.get_attribute("name") or ""),
+                "type": (ie.get_attribute("type") or ""),
+                "id": (ie.get_attribute("id") or ""),
+            }
+            for ie in input_elements
+        ]
+        print(f"signin inputs: {diag_inputs[:30]}")
+    except Exception:
+        pass
+
+    def _pick_email_input():
+        candidates = []
+        for ie in input_elements:
+            name = (ie.get_attribute("name") or "").lower()
+            typ = (ie.get_attribute("type") or "").lower()
+            if typ in ("email", "text") and ("email" in name or "login" in name):
+                candidates.append(ie)
+        if candidates:
+            return candidates[0]
+        for ie in input_elements:
+            name = (ie.get_attribute("name") or "").lower()
+            if "login" in name or "email" in name:
+                return ie
+        return None
+
+    def _pick_password_input():
+        for ie in input_elements:
+            typ = (ie.get_attribute("type") or "").lower()
+            if typ == "password":
+                return ie
+        for ie in input_elements:
+            name = (ie.get_attribute("name") or "").lower()
+            if "password" in name:
+                return ie
+        return None
+
+    email_input = _pick_email_input()
+    password_input = _pick_password_input()
+    if email_input is None or password_input is None:
+        diag = _page_diag(driver)
+        raise RuntimeError(f"Could not identify email/password inputs. diag={diag}")
+
+    try:
+        email_input.clear()
+    except Exception:
+        pass
+    email_input.send_keys(login)
 
     ## enter password into the bar
-    password_inputs = [ie for ie in input_elements if (ie.get_attribute('name') or '').find('password') != -1]
-    assert len(password_inputs) == 1, 'cannot find password input bar'
-    password_inputs[0].send_keys(password)
+    try:
+        password_input.clear()
+    except Exception:
+        pass
+    password_input.send_keys(password)
 
-    ## click the signin button
-    commit_inputs = [ie for ie in input_elements if (ie.get_attribute('name') or '').find('commit') != -1]
-    assert len(commit_inputs) == 1, 'cannot find signin button'
-    commit_inputs[0].click()
+    # click the signin button
+    submit_el = None
+    try:
+        buttons = form.find_elements(
+            By.XPATH,
+            ".//button[@type='submit'] | .//input[@type='submit'] | .//input[@name='commit']",
+        )
+        for b in buttons:
+            try:
+                if b.is_displayed() and b.is_enabled():
+                    submit_el = b
+                    break
+            except Exception:
+                continue
+    except Exception:
+        submit_el = None
 
-    ## find the member name
-    member_name_element = WebDriverWait(driver, timeout_s).until(
-        EC.visibility_of_element_located((By.CLASS_NAME, 'name'))
-    )
-    member_name = member_name_element.text
+    if submit_el is None:
+        diag = _page_diag(driver)
+        raise RuntimeError(f"Could not identify submit button. diag={diag}")
 
-    ## extract the member id from the link
-    link = member_name_element.find_element(By.TAG_NAME, 'a').get_attribute('href')
-    member_id = int(link.split('/')[-1])
+    submitted = False
+    try:
+        submit_el.click()
+        submitted = True
+    except Exception:
+        pass
+    if not submitted:
+        try:
+            password_input.send_keys(Keys.RETURN)
+            submitted = True
+        except Exception:
+            pass
+    if not submitted:
+        try:
+            form.submit()
+            submitted = True
+        except Exception:
+            pass
 
-    return member_id, member_name
+    # Give the browser a moment to process the POST/redirect, then collect basic signals.
+    try:
+        time.sleep(1.5)
+    except Exception:
+        pass
+    session_cookie_after = _get_cookie_value("_btwb_session_id")
+    try:
+        changed = (session_cookie_before is not None and session_cookie_after is not None and session_cookie_before != session_cookie_after)
+        print(f"signin session cookie changed: {changed}")
+    except Exception:
+        pass
+    try:
+        errs = driver.find_elements(By.CSS_SELECTOR, ".alert, .flash, .error, .invalid-feedback")
+        texts = []
+        for el in errs[:5]:
+            try:
+                t = (el.text or "").strip()
+                if t:
+                    texts.append(t[:300])
+            except Exception:
+                continue
+        if texts:
+            print(f"signin error texts: {texts}")
+    except Exception:
+        pass
+
+    # After submit: success is typically a redirect away from /signin.
+    # We still try to read the member name if available, but don't require it.
+    try:
+        WebDriverWait(driver, timeout_s).until(lambda d: "/signin" not in (d.current_url or ""))
+    except Exception as e:
+        diag = _page_diag(driver)
+        raise RuntimeError(f"Login submit did not redirect away from /signin within {timeout_s}s. diag={diag}") from e
+
+    try:
+        member_name_element = WebDriverWait(driver, 10).until(
+            EC.presence_of_element_located((By.CLASS_NAME, "name"))
+        )
+        member_name = member_name_element.text
+        link = member_name_element.find_element(By.TAG_NAME, "a").get_attribute("href")
+        member_id = int(link.split("/")[-1])
+        return member_id, member_name
+    except Exception:
+        # Caller doesn't need this for scraping; treat redirect as "logged in".
+        return None, None
 
 def navigate_to_plan(
     driver: WebDriver,
