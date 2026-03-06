@@ -73,7 +73,9 @@ def main(
         if len(dates_to_pull) == 0:
             print(f"no dates to pull for {year}-{month:02d}, skipping")
         else:
-            filename = outdir / f"{year}-{month:02d}.json"
+            year_dir = outdir / f"year={year}"
+            Path.mkdir(year_dir, parents=True, exist_ok=True)
+            filename = year_dir / f"month={month:02d}.json"
 
             if filename.exists():
                 print(f"{year}-{month:02d} exists, checking for errors to refetch")
