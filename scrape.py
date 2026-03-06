@@ -364,6 +364,23 @@ def _find_personal_track_retry(
 
     raise Exception('Failed to find personal track') from last_exc
 
+def _parse_personal_track_workouts(driver):
+    _activate_personal_track(driver)
+
+    center_panel = WebDriverWait(driver, 10).until(
+        EC.presence_of_element_located((By.CLASS_NAME, 'plan-center-panel'))
+    )
+    calendar_track_events = center_panel.find_elements(By.CLASS_NAME, 'calendar_track_event')
+    
+    completed_events = []
+    for event in calendar_track_events:
+        spans = event.find_elements(By.TAG_NAME, 'span')
+        if any('badge' in span.get_attribute('class') for span in spans):
+            completed_events.append(event)
+
+    workouts = _events_to_workouts(completed_events)
+    return workouts
+
 def get_personal_track_workouts(
     driver: WebDriver,
     *,
@@ -383,14 +400,7 @@ def get_personal_track_workouts(
 
     for attempt in range(1, max_attempts + 1):
         try:
-            _activate_personal_track(driver)
-
-            center_panel = WebDriverWait(driver, 10).until(
-                EC.presence_of_element_located((By.CLASS_NAME, 'plan-center-panel'))
-            )
-            events = center_panel.find_elements(By.CLASS_NAME, 'track-event-event-results')
-            workouts = _events_to_workouts(events)
-
+            workouts = _parse_personal_track_workouts(driver)
             # If there are truly no events, treat it as an empty day; but allow a couple
             # quick retries in case the UI is still rendering.
             if workouts:
