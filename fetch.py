@@ -1,16 +1,35 @@
 from scrape import launch_driver, login_to_btwb, get_workouts_for_day
 from helpers import exc_to_record
-from datetime import date
+from datetime import date, datetime, timedelta
 from tqdm import tqdm
 import random, time
 
 from storage import safe_load_json_dict, compute_refetch_dates
 
+def _coerce_date(d, *, default: date) -> date:
+    if d is None:
+        return default
+    if isinstance(d, datetime):
+        return d.date()
+    if isinstance(d, date):
+        return d
+    if isinstance(d, str):
+        s = d.strip()
+        for fmt in ("%Y-%m-%d", "%m/%d/%Y"):
+            try:
+                return datetime.strptime(s, fmt).date()
+            except ValueError:
+                pass
+        raise ValueError(f"Invalid date string {d!r}. Expected YYYY-MM-DD or MM/DD/YYYY.")
+    raise TypeError(f"Invalid date value of type {type(d).__name__}: {d!r}")
+
+
 def main(
     *,
-    year_start: int = 2022,
-    year_end: int = 2026,
-    target_root_path=None,
+    start_date=None,
+    end_date=None,
+    lookback_days: int | None = None,
+    outdir=None,
 ) -> int:
     from pathlib import Path
     from helpers import list_days_for_month
@@ -19,27 +38,45 @@ def main(
     from dotenv import load_dotenv
     load_dotenv()
 
-    if target_root_path is None:
-        target_root_path = Path.home() / 'data' / 'btwb' / 'workouts'
+    today = date.today()
+
+    if lookback_days is not None:
+        if lookback_days <= 0:
+            raise ValueError("lookback_days must be > 0")
+        start = today - timedelta(days=lookback_days - 1)
+        end = today
     else:
-        target_root_path = Path(target_root_path)
+        start = _coerce_date(start_date, default=date(2021, 10, 1))
+        end = _coerce_date(end_date, default=today)
+        # Don't attempt to fetch future dates.
+        if end > today:
+            end = today
 
-    Path.mkdir(target_root_path, parents=True, exist_ok=True)
+    if start > end:
+        raise ValueError(f"start_date {start} is after end_date {end}")
 
-    for year in range(year_start, year_end + 1):
-        for month in range(1, 13):
-            month_dates = list_days_for_month(year, month)
-            today = date.today()
-            dates_to_pull = [d for d in month_dates if d <= today]
+    if outdir is None:
+        outdir = Path.home() / "data" / "btwb" / "workouts"
+    else:
+        outdir = Path(outdir)
 
-            if len(dates_to_pull) == 0:
-                print(f'no dates to pull for {year}-{month:02d}, skipping')
-                continue
+    Path.mkdir(outdir, parents=True, exist_ok=True)
 
-            filename = target_root_path / f'{year}-{month:02d}.json'
+    month_cursor = date(start.year, start.month, 1)
+    while month_cursor <= end:
+        year = month_cursor.year
+        month = month_cursor.month
+
+        month_dates = list_days_for_month(year, month)
+        dates_to_pull = [d for d in month_dates if (start <= d <= end)]
+
+        if len(dates_to_pull) == 0:
+            print(f"no dates to pull for {year}-{month:02d}, skipping")
+        else:
+            filename = outdir / f"{year}-{month:02d}.json"
 
             if filename.exists():
-                print(f'{year}-{month:02d} exists, checking for errors to refetch')
+                print(f"{year}-{month:02d} exists, checking for errors to refetch")
                 existing = safe_load_json_dict(filename)
                 refetch_dates = compute_refetch_dates(
                     existing=existing,
@@ -49,19 +86,23 @@ def main(
 
                 if not refetch_dates:
                     print(f"no errors/missing dates for {year}-{month:02d}, skipping")
-                    continue
+                else:
+                    print(f"refetching {len(refetch_dates)} days for {year}-{month:02d}")
+                    refreshed = fetch_workouts_for_dates(refetch_dates)
+                    merged = {**existing, **refreshed}
 
-                print(f"refetching {len(refetch_dates)} days for {year}-{month:02d}")
-                refreshed = fetch_workouts_for_dates(refetch_dates)
-                merged = {**existing, **refreshed}
-
-                with open(filename, "w") as f:
-                    json.dump(merged, f, indent=4)
+                    with open(filename, "w") as f:
+                        json.dump(merged, f, indent=4)
             else:
-                print(f'{year}-{month:02d} does not exist, creating')
+                print(f"{year}-{month:02d} does not exist, creating")
                 workouts_all_dates = fetch_workouts_for_dates(dates_to_pull)
                 with open(filename, "w") as f:
                     json.dump(workouts_all_dates, f, indent=4)
+
+        if month == 12:
+            month_cursor = date(year + 1, 1, 1)
+        else:
+            month_cursor = date(year, month + 1, 1)
 
     return 0
 
