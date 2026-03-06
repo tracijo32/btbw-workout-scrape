@@ -4,7 +4,12 @@ from datetime import date, datetime, timedelta
 from tqdm import tqdm
 import random, time
 
-from storage import safe_load_json_dict, compute_refetch_dates
+from storage import (
+    compute_refetch_dates,
+    make_outdir,
+    safe_load_json_dict_from_outdir,
+    write_json_dict_to_outdir,
+)
 from typing import Any
 from dataclasses import dataclass
 
@@ -29,7 +34,7 @@ def _coerce_date(d, *, default: date) -> date:
 class _MonthPlan:
     year: int
     month: int
-    filename: "Any"  # Path, but imported lazily in main
+    relpath: str
     existing: dict[str, Any]
     fetch_dates: list[date]
 
@@ -111,9 +116,7 @@ def main(
     lookback_days: int | None = None,
     outdir=None,
 ) -> int:
-    from pathlib import Path
     from helpers import list_days_for_month
-    import json
     from collections import defaultdict
 
     from dotenv import load_dotenv
@@ -136,12 +139,7 @@ def main(
     if start > end:
         raise ValueError(f"start_date {start} is after end_date {end}")
 
-    if outdir is None:
-        outdir = Path.home() / "data" / "btwb" / "workouts"
-    else:
-        outdir = Path(outdir)
-
-    Path.mkdir(outdir, parents=True, exist_ok=True)
+    out = make_outdir(outdir)
 
     # Phase 1: Plan which dates still need to be fetched by scanning existing monthly files.
     month_plans: list[_MonthPlan] = []
@@ -155,11 +153,10 @@ def main(
             # Nothing in this month intersects the requested range.
             pass
         else:
-            year_dir = outdir / f"year={year}"
-            filename = year_dir / f"month={month:02d}.json"
+            relpath = f"year={year}/month={month:02d}.json"
 
-            if filename.exists():
-                existing = safe_load_json_dict(filename)
+            if out.exists(relpath):
+                existing = safe_load_json_dict_from_outdir(out, relpath)
                 existing_keys = set(existing.keys())
                 missing_dates = [d for d in month_dates if d.strftime("%Y-%m-%d") not in existing_keys]
                 if missing_dates:
@@ -168,7 +165,7 @@ def main(
                         _MonthPlan(
                             year=year,
                             month=month,
-                            filename=filename,
+                            relpath=relpath,
                             existing=existing,
                             fetch_dates=sorted(missing_dates),
                         )
@@ -181,7 +178,7 @@ def main(
                     _MonthPlan(
                         year=year,
                         month=month,
-                        filename=filename,
+                        relpath=relpath,
                         existing={},
                         fetch_dates=sorted(month_dates),
                     )
@@ -233,9 +230,7 @@ def main(
             if last_d is not None and d == last_d:
                 plan = plans_by_month[ym]
                 merged = {**plan.existing, **refreshed_by_month[ym]}
-                Path.mkdir(Path(plan.filename).parent, parents=True, exist_ok=True)
-                with open(plan.filename, "w") as f:
-                    json.dump(merged, f, indent=4)
+                write_json_dict_to_outdir(out, plan.relpath, merged, indent=4)
                 print(f"saved {ym[0]}-{ym[1]:02d} ({len(refreshed_by_month[ym])} updated days)")
     finally:
         if driver:

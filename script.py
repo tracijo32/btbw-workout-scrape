@@ -26,7 +26,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument(
         "--outdir",
         default=None,
-        help="Output directory for monthly JSON files (default: ~/data/btwb/workouts).",
+        help="Output directory for monthly JSON files. Can be local or gs://bucket/prefix (default: ~/data/btwb/workouts).",
     )
     # Back-compat / muscle memory alias.
     p.add_argument(
