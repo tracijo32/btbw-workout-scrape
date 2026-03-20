@@ -1,6 +1,8 @@
 import argparse
 
 import fetch
+from storage import make_outdir, GCSOutDir
+from calendar import rebuild_calendar_events_gcs
 
 
 def _parse_args() -> argparse.Namespace:
@@ -50,14 +52,30 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = _parse_args()
-    return fetch.main(
-        smoke_test=args.smoke_test,
-        force_refetch=args.upsert,
-        start_date=args.start_date,
-        end_date=args.end_date,
-        lookback_days=args.lookback_days,
-        outdir=args.outdir,
-    )
+    out = make_outdir(args.outdir)
+
+    rc = 1
+    try:
+        rc = fetch.main(
+            smoke_test=args.smoke_test,
+            force_refetch=args.upsert,
+            start_date=args.start_date,
+            end_date=args.end_date,
+            lookback_days=args.lookback_days,
+            outdir=args.outdir,
+        )
+        return rc
+    except Exception as e:
+        # Keep the daily job from losing the calendar refresh on fetch failures.
+        print(f"fetch failed ({type(e).__name__}: {e})")
+        return 1
+    finally:
+        try:
+            if isinstance(out, GCSOutDir) and not args.smoke_test:
+                events = rebuild_calendar_events_gcs(bucket=out.bucket, prefix=out.prefix)
+                print(f"rebuilt calendar-events.json ({len(events)} events)")
+        except Exception as e:
+            print(f"calendar rebuild failed ({type(e).__name__}: {e})")
 
 
 if __name__ == "__main__":
