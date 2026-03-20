@@ -381,7 +381,7 @@ def _maybe_rebuild_calendar_events(out) -> None:
         if not isinstance(out, GCSOutDir):
             return
 
-        from calendar import rebuild_calendar_events_gcs
+        from btwb_calendar import rebuild_calendar_events_gcs
 
         events = rebuild_calendar_events_gcs(bucket=out.bucket, prefix=out.prefix)
         print(f"rebuilt calendar-events.json ({len(events)} events)")

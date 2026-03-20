@@ -2,7 +2,7 @@ import argparse
 
 import fetch
 from storage import make_outdir, GCSOutDir
-from calendar import rebuild_calendar_events_gcs
+from btwb_calendar import rebuild_calendar_events_gcs
 
 
 def _parse_args() -> argparse.Namespace:
