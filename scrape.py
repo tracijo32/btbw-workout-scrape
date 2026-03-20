@@ -149,14 +149,9 @@ def launch_driver(headless: bool = True, width: int = 1800, height: int = 800) -
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--disable-gpu")
     options.add_argument("--disable-setuid-sandbox")
-    options.add_argument("--single-process")
-    options.add_argument("--disable-blink-features=AutomationControlled")
-
-    try:
-        options.add_experimental_option("excludeSwitches", ["enable-automation"])
-        options.add_experimental_option("useAutomationExtension", False)
-    except Exception:
-        pass
+    # Improves stability in some containerized environments.
+    options.add_argument("--remote-debugging-port=9222")
+    options.add_argument("--disable-software-rasterizer")
 
     chrome_bin = os.environ.get("CHROME_BIN") or shutil.which("chromium") or shutil.which("google-chrome") or shutil.which("chromium-browser")
     if chrome_bin:

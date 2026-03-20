@@ -201,6 +201,7 @@ def _fetch_workouts_for_single_date(
 def main(
     *,
     smoke_test: bool = False,
+    force_refetch: bool = False,
     start_date=None,
     end_date=None,
     lookback_days: int | None = None,
@@ -253,6 +254,9 @@ def main(
 
     # Phase 1: Plan which dates still need to be fetched by scanning existing monthly files.
     month_plans: list[_MonthPlan] = []
+    # When running a lookback, we want to *upsert* recent days (late-entered workouts),
+    # not just fill missing keys.
+    force_refetch_in_range = force_refetch or (lookback_days is not None)
     month_cursor = date(start.year, start.month, 1)
     while month_cursor <= end:
         year = month_cursor.year
@@ -267,21 +271,33 @@ def main(
 
             if out.exists(relpath):
                 existing = safe_load_json_dict_from_outdir(out, relpath)
-                existing_keys = set(existing.keys())
-                missing_dates = [d for d in month_dates if d.strftime("%Y-%m-%d") not in existing_keys]
-                if missing_dates:
-                    print(f"{year}-{month:02d}: {len(missing_dates)} missing days to fetch")
+                if force_refetch_in_range:
+                    fetch_dates = sorted(month_dates)
+                    print(f"{year}-{month:02d}: upserting {len(fetch_dates)} days (lookback)")
                     month_plans.append(
                         _MonthPlan(
                             year=year,
                             month=month,
                             relpath=relpath,
                             existing=existing,
-                            fetch_dates=sorted(missing_dates),
+                            fetch_dates=fetch_dates,
                         )
                     )
                 else:
-                    print(f"{year}-{month:02d}: complete (no missing days), skipping")
+                    fetch_dates = compute_refetch_dates(existing=existing, dates_to_pull=month_dates)
+                    if fetch_dates:
+                        print(f"{year}-{month:02d}: {len(fetch_dates)} days to fetch (missing/error)")
+                        month_plans.append(
+                            _MonthPlan(
+                                year=year,
+                                month=month,
+                                relpath=relpath,
+                                existing=existing,
+                                fetch_dates=fetch_dates,
+                            )
+                        )
+                    else:
+                        print(f"{year}-{month:02d}: complete (no missing/error days), skipping")
             else:
                 print(f"{year}-{month:02d}: file missing; will fetch {len(month_dates)} days and create it")
                 month_plans.append(
@@ -310,7 +326,7 @@ def main(
     )
 
     if not all_dates_to_fetch:
-        print("no missing/error dates to fetch in the requested range")
+        print("no dates to fetch in the requested range")
         return 0
 
     print(f"fetching {len(all_dates_to_fetch)} total days across {len(month_plans)} month files")

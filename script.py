@@ -29,6 +29,11 @@ def _parse_args() -> argparse.Namespace:
         help="If set, fetch only the last N days (including today). Overrides start/end dates.",
     )
     p.add_argument(
+        "--upsert",
+        action="store_true",
+        help="Force refetch/upsert all days in the requested date range (ignores existing keys).",
+    )
+    p.add_argument(
         "--outdir",
         default=None,
         help="Output directory for monthly JSON files. Can be local or gs://bucket/prefix (default: ~/data/btwb/workouts).",
@@ -47,6 +52,7 @@ def main() -> int:
     args = _parse_args()
     return fetch.main(
         smoke_test=args.smoke_test,
+        force_refetch=args.upsert,
         start_date=args.start_date,
         end_date=args.end_date,
         lookback_days=args.lookback_days,
