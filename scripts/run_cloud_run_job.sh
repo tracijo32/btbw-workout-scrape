@@ -22,6 +22,7 @@ OUTDIR="${OUTDIR:-gs://btwb-workouts}"
 LOOKBACK_DAYS="${LOOKBACK_DAYS:-7}"
 SMOKE_TEST="${SMOKE_TEST:-0}"
 ENV_VARS="${ENV_VARS:-}"
+CALENDAR_DST_GCS="${CALENDAR_DST_GCS:-gs://box.crossvalidatedfitness.com/data/calendar-events.json}"
 
 if [[ -z "${IMAGE:-}" ]]; then
   echo "ERROR: Set IMAGE to an Artifact Registry image URL (including tag)." >&2
@@ -60,6 +61,16 @@ gcloud storage buckets add-iam-policy-binding gs://btwb-workouts \
   --member "serviceAccount:$SA" \
   --role "roles/storage.objectAdmin" >/dev/null
 
+# Allow writing the public calendar events object.
+CALENDAR_DST_BUCKET="${CALENDAR_DST_GCS#gs://}"
+CALENDAR_DST_BUCKET="${CALENDAR_DST_BUCKET%%/*}"
+if [[ -n "$CALENDAR_DST_BUCKET" ]]; then
+  gcloud storage buckets add-iam-policy-binding "gs://${CALENDAR_DST_BUCKET}" \
+    --project "$PROJECT" \
+    --member "serviceAccount:$SA" \
+    --role "roles/storage.objectAdmin" >/dev/null
+fi
+
 # Create or update the job. Container ENTRYPOINT runs script.py; args append.
 if [[ "$SMOKE_TEST" == "1" ]]; then
   ARGS="--smoke-test,--outdir=${OUTDIR}"
@@ -74,7 +85,7 @@ if gcloud run jobs describe "$JOB" --region "$REGION" --project "$PROJECT" >/dev
     --image "$IMAGE" \
     --service-account "$SA" \
     --set-secrets "BTWB_LOGIN=btwb-login:latest,BTWB_PASSWORD=btwb-password:latest" \
-    ${ENV_VARS:+--set-env-vars "$ENV_VARS"} \
+    --set-env-vars "CALENDAR_DST_GCS=${CALENDAR_DST_GCS}${ENV_VARS:+,$ENV_VARS}" \
     --args="$ARGS" \
     --cpu 2 \
     --memory 2Gi \
@@ -88,7 +99,7 @@ else
     --image "$IMAGE" \
     --service-account "$SA" \
     --set-secrets "BTWB_LOGIN=btwb-login:latest,BTWB_PASSWORD=btwb-password:latest" \
-    ${ENV_VARS:+--set-env-vars "$ENV_VARS"} \
+    --set-env-vars "CALENDAR_DST_GCS=${CALENDAR_DST_GCS}${ENV_VARS:+,$ENV_VARS}" \
     --args="$ARGS" \
     --cpu 2 \
     --memory 2Gi \

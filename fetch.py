@@ -327,8 +327,6 @@ def main(
 
     if not all_dates_to_fetch:
         print("no dates to fetch in the requested range")
-        # Still rebuild the calendar index so downstream consumers can rely on it.
-        _maybe_rebuild_calendar_events(out)
         return 0
 
     print(f"fetching {len(all_dates_to_fetch)} total days across {len(month_plans)} month files")
@@ -364,30 +362,7 @@ def main(
         if driver:
             driver.quit()
 
-    _maybe_rebuild_calendar_events(out)
     return 0
-
-
-def _maybe_rebuild_calendar_events(out) -> None:
-    """
-    Best-effort: rebuild `calendar-events.json` for HTML calendars.
-
-    - If `out` is a GCS output target, we read `year=*/month=??.json` from that
-      bucket/prefix and write `calendar-events.json` back to the same location.
-    - If `out` is local, we do nothing (the user request is specifically for GCS).
-    """
-    try:
-        from storage import GCSOutDir  # type: ignore
-        if not isinstance(out, GCSOutDir):
-            return
-
-        from btwb_calendar import rebuild_calendar_events_gcs
-
-        events = rebuild_calendar_events_gcs(bucket=out.bucket, prefix=out.prefix)
-        print(f"rebuilt calendar-events.json ({len(events)} events)")
-    except Exception as e:
-        # Don't fail the scrape if the calendar rebuild fails.
-        print(f"calendar rebuild failed ({type(e).__name__}: {e})")
 
 def _launch_driver_and_login_with_retries(
     *,

@@ -51,6 +51,8 @@ def _parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    import os
+
     args = _parse_args()
     out = make_outdir(args.outdir)
 
@@ -72,7 +74,13 @@ def main() -> int:
     finally:
         try:
             if isinstance(out, GCSOutDir) and not args.smoke_test:
-                events = rebuild_calendar_events_gcs(bucket=out.bucket, prefix=out.prefix)
+                dst = os.environ.get("CALENDAR_DST_GCS") or "gs://box.crossvalidatedfitness.com/data/calendar-events.json"
+                events = rebuild_calendar_events_gcs(
+                    bucket=out.bucket,
+                    prefix=out.prefix,
+                    dst_gcs_uri=dst,
+                    make_public=True,
+                )
                 print(f"rebuilt calendar-events.json ({len(events)} events)")
         except Exception as e:
             print(f"calendar rebuild failed ({type(e).__name__}: {e})")
